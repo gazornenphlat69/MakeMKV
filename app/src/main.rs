@@ -262,6 +262,9 @@ fn convert(
     tools: &Tools,
 ) -> Result<(), String> {
     let direct = logic::direct_path(&job.title.sources);
+    if direct.is_none() && job.title.sources.iter().any(|s| s.cut.is_some()) {
+        return Err("a cut clip must be read as one whole file".into());
+    }
     let mut cmd = hidden(Command::new(&tools.ffmpeg));
     cmd.args([
         "-hide_banner",
@@ -273,6 +276,9 @@ fn convert(
     ]);
     match direct {
         Some(path) => {
+            if let Some(seg) = job.title.sources.first() {
+                cmd.args(logic::cut_args(seg));
+            }
             cmd.args(["-nostdin", "-i"]).arg(path);
         }
         // Several pieces are fed in order through stdin, so they play as one stream.
@@ -1079,11 +1085,13 @@ mod tests {
                         path: src.clone(),
                         offset: 0,
                         len: half,
+                        cut: None,
                     },
                     Segment {
                         path: src.clone(),
                         offset: half,
                         len: len - half,
+                        cut: None,
                     },
                 ],
                 duration_secs: Some(4.0),
