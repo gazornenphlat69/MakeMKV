@@ -24,17 +24,18 @@ pub struct Found {
 
 /// Titles for a DVD or Blu-ray layout. None when the folder has neither, or has no usable titles.
 pub fn find_disc_titles(folder: &Path) -> Option<Found> {
-    if let Some(bdmv) = blu_ray_root(folder)
-        && let Some(titles) = blu_ray_titles(&bdmv, disc_name(folder).as_deref())
-    {
-        return Some(Found {
-            disc_name: disc_name(folder),
-            titles,
-            notes: Vec::new(),
-        });
+    let name = disc_name(folder);
+    if let Some(bdmv) = blu_ray_root(folder) {
+        let mut notes = Vec::new();
+        if let Some(titles) = blu_ray_titles(&bdmv, name.as_deref(), &mut notes) {
+            return Some(Found {
+                disc_name: name,
+                titles,
+                notes,
+            });
+        }
     }
     let video_ts = dvd_root(folder)?;
-    let name = disc_name(folder);
     let (titles, notes) = dvd_titles(&video_ts, name.as_deref());
     (!titles.is_empty()).then_some(Found {
         disc_name: name,
@@ -90,9 +91,14 @@ fn blu_ray_root(folder: &Path) -> Option<PathBuf> {
     bdmv.join("PLAYLIST").is_dir().then_some(bdmv)
 }
 
-/// One title per playlist. Playlists whose clips are missing, and exact repeats, are left out.
+/// One title per playlist. Playlists that cannot be read, whose clips are missing, or that repeat
+/// an earlier playlist are left out, and each one gets a note.
 /// A playlist with one clip keeps the clip's in and out points. Longer playlists still play each clip whole.
-fn blu_ray_titles(bdmv: &Path, disc: Option<&str>) -> Option<Vec<FoundTitle>> {
+fn blu_ray_titles(
+    bdmv: &Path,
+    disc: Option<&str>,
+    notes: &mut Vec<String>,
+) -> Option<Vec<FoundTitle>> {
     let entries = std::fs::read_dir(bdmv.join("PLAYLIST")).ok()?;
     let mut lists: Vec<PathBuf> = entries
         .flatten()
@@ -107,20 +113,32 @@ fn blu_ray_titles(bdmv: &Path, disc: Option<&str>) -> Option<Vec<FoundTitle>> {
     let mut seen: Vec<Vec<Segment>> = Vec::new();
     let mut titles = Vec::new();
     for list in lists {
+        let file = list
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let Ok(bytes) = std::fs::read(&list) else {
+            notes.push(format!(
+                "{file}: the playlist could not be read, so it was left out"
+            ));
             continue;
         };
         let Some(items) = logic::parse_mpls(&bytes) else {
+            notes.push(format!(
+                "{file}: the playlist could not be read, so it was left out"
+            ));
             continue;
         };
         if items.is_empty() {
+            notes.push(format!(
+                "{file}: the playlist has no clips, so it was left out"
+            ));
             continue;
         }
         let sources: Vec<Segment> = items
             .iter()
             .map(|i| {
-                let mut seg =
-                    Segment::whole(bdmv.join("STREAM").join(format!("{}.m2ts", i.clip)));
+                let mut seg = Segment::whole(bdmv.join("STREAM").join(format!("{}.m2ts", i.clip)));
                 if items.len() == 1 {
                     let (start, end) = (
                         logic::ticks_to_secs(i.in_time),
@@ -133,7 +151,16 @@ fn blu_ray_titles(bdmv: &Path, disc: Option<&str>) -> Option<Vec<FoundTitle>> {
                 seg
             })
             .collect();
-        if sources.iter().any(|s| !s.path.is_file()) || seen.contains(&sources) {
+        if sources.iter().any(|s| !s.path.is_file()) {
+            notes.push(format!(
+                "{file}: a clip it plays is missing from STREAM, so it was left out"
+            ));
+            continue;
+        }
+        if seen.contains(&sources) {
+            notes.push(format!(
+                "{file}: it plays the same clips as an earlier playlist, so it was left out"
+            ));
             continue;
         }
         let duration: f64 = items
@@ -152,6 +179,31 @@ fn blu_ray_titles(bdmv: &Path, disc: Option<&str>) -> Option<Vec<FoundTitle>> {
         });
     }
     (!titles.is_empty()).then_some(titles)
+}
+
+/// The copy protection a disc layout carries, if any. The protection folders sit at the disc
+/// root, so when the user picked the BDMV or VIDEO_TS folder the root is checked too.
+pub fn protection(folder: &Path) -> Option<&'static str> {
+    let mut roots = vec![folder.to_path_buf()];
+    let is_disc_subfolder = folder
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("BDMV") || n.eq_ignore_ascii_case("VIDEO_TS"));
+    if is_disc_subfolder && let Some(parent) = folder.parent() {
+        roots.push(parent.to_path_buf());
+    }
+    for root in &roots {
+        if root.join("AACS").is_dir() {
+            return Some("AACS");
+        }
+        if root.join("BDMV").join("BDSVM").is_dir() {
+            return Some("BD+");
+        }
+    }
+    // The user picked the BDMV folder itself, so its own BDSVM folder is the BD+ marker.
+    if folder.join("BDSVM").is_dir() {
+        return Some("BD+");
+    }
+    None
 }
 
 /// The VIDEO_TS folder, whether the user picked the disc root or the folder itself.
@@ -313,6 +365,49 @@ mod tests {
         assert_eq!(found.titles[0].duration_secs, Some(30.0));
         assert_eq!(found.titles[0].sources[0].cut, Some((10.0, 40.0)));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn blu_ray_playlist_with_missing_clip_leaves_a_note() {
+        let root = temp("bd_missing");
+        std::fs::create_dir_all(root.join("BDMV/PLAYLIST")).unwrap();
+        std::fs::create_dir_all(root.join("BDMV/STREAM")).unwrap();
+        std::fs::write(
+            root.join("BDMV/PLAYLIST/00803.mpls"),
+            mpls("00009", 45_000 * 60),
+        )
+        .unwrap();
+        let found = find_disc_titles(&root);
+        assert!(found.is_none());
+        std::fs::write(
+            root.join("BDMV/PLAYLIST/00800.mpls"),
+            mpls("00001", 45_000 * 60),
+        )
+        .unwrap();
+        std::fs::write(root.join("BDMV/STREAM/00001.m2ts"), vec![0u8; 10]).unwrap();
+        let found = find_disc_titles(&root).unwrap();
+        assert_eq!(found.titles.len(), 1);
+        assert_eq!(found.notes.len(), 1);
+        assert!(found.notes[0].starts_with("00803.mpls"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protection_is_found_from_the_disc_root_or_its_bdmv_folder() {
+        let root = temp("protect");
+        std::fs::create_dir_all(root.join("BDMV/STREAM")).unwrap();
+        assert_eq!(protection(&root), None);
+        assert_eq!(protection(&root.join("BDMV")), None);
+        std::fs::create_dir_all(root.join("AACS")).unwrap();
+        assert_eq!(protection(&root.join("BDMV")), Some("AACS"));
+        assert_eq!(protection(&root), Some("AACS"));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let bdplus = temp("protect_bdplus");
+        std::fs::create_dir_all(bdplus.join("BDMV/BDSVM")).unwrap();
+        assert_eq!(protection(&bdplus), Some("BD+"));
+        assert_eq!(protection(&bdplus.join("BDMV")), Some("BD+"));
+        let _ = std::fs::remove_dir_all(&bdplus);
     }
 
     #[test]

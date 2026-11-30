@@ -6,9 +6,41 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const VIDEO_EXT: &[&str] = &[
-    "mkv", "mk3d", "mp4", "m4v", "3gp", "iso", "mov", "avi", "mpg", "mpeg", "vob", "ts", "tp",
-    "m2ts", "m4s", "ogg", "ogm", "divx", "asf", "wmv", "wtv", "dvr-ms", "rec", "webm", "flv", "rm",
-    "rmvb", "rmp4", "tivo", "nuv", "3dsbs", "3dtab", "strm", "strmlnk", "streamlnk",
+    "mkv",
+    "mk3d",
+    "mp4",
+    "m4v",
+    "3gp",
+    "iso",
+    "mov",
+    "avi",
+    "mpg",
+    "mpeg",
+    "vob",
+    "ts",
+    "tp",
+    "m2ts",
+    "m4s",
+    "ogg",
+    "ogm",
+    "divx",
+    "asf",
+    "wmv",
+    "wtv",
+    "dvr-ms",
+    "rec",
+    "webm",
+    "flv",
+    "rm",
+    "rmvb",
+    "rmp4",
+    "tivo",
+    "nuv",
+    "3dsbs",
+    "3dtab",
+    "strm",
+    "strmlnk",
+    "streamlnk",
 ];
 pub const SUBTITLE_EXT: &[&str] = &[
     "srt", "sub", "ssa", "ass", "smi", "sami", "mpl", "sup", "vtt", "ttml", "vobsub", "idx",
@@ -56,7 +88,9 @@ pub struct Episode {
 /// Reads lines such as "S01E02 Title" or "1x02 Title". Other lines are ignored.
 pub fn parse_episode_list(text: &str) -> Vec<Episode> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^\s*[Ss]?(\d{1,3})\s*[xXeE]\s*(\d{1,4})\b[\s:.|-]*(.*?)\s*$").unwrap());
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^\s*[Ss]?(\d{1,3})\s*[xXeE]\s*(\d{1,4})\b[\s:.|-]*(.*?)\s*$").unwrap()
+    });
     text.lines()
         .filter_map(|line| {
             let c = re.captures(line).ok().flatten()?;
@@ -97,7 +131,13 @@ fn compiled() -> &'static Vec<Option<Regex>> {
     RES.get_or_init(|| {
         PATTERNS
             .iter()
-            .map(|p| if p.is_empty() { None } else { Some(Regex::new(p).unwrap()) })
+            .map(|p| {
+                if p.is_empty() {
+                    None
+                } else {
+                    Some(Regex::new(p).unwrap())
+                }
+            })
             .collect()
     })
 }
@@ -114,7 +154,9 @@ fn num(s: &str) -> Option<u32> {
 }
 
 fn numbers(s: &str) -> Vec<u32> {
-    s.split(|c: char| !c.is_ascii_digit()).filter_map(num).collect()
+    s.split(|c: char| !c.is_ascii_digit())
+        .filter_map(num)
+        .collect()
 }
 
 /// Tries the patterns in order (Strict: the first 7 only) and applies the sanity limits.
@@ -130,10 +172,16 @@ pub fn detect(name: &str, mode: MatchMode) -> Option<Detected> {
         MatchMode::Opportunistic => (30, 50, 1000),
     };
     for idx in order {
-        let candidates: Vec<usize> = if idx == 10 { vec![14, 15, 16] } else { vec![idx] };
+        let candidates: Vec<usize> = if idx == 10 {
+            vec![14, 15, 16]
+        } else {
+            vec![idx]
+        };
         for ci in candidates {
             let Some(re) = &res[ci] else { continue };
-            let Some(c) = re.captures(name).ok().flatten() else { continue };
+            let Some(c) = re.captures(name).ok().flatten() else {
+                continue;
+            };
             let d = match ci {
                 0 | 2 | 4 | 5 | 6 | 12 | 13 => Detected {
                     season: num(&c[1]),
@@ -148,7 +196,10 @@ pub fn detect(name: &str, mode: MatchMode) -> Option<Detected> {
                 },
                 3 => {
                     // "1x02-1x03": the numbers alternate season, episode, season, episode...
-                    let nums: Vec<u32> = c[1].split(|ch: char| !ch.is_ascii_digit()).filter_map(num).collect();
+                    let nums: Vec<u32> = c[1]
+                        .split(|ch: char| !ch.is_ascii_digit())
+                        .filter_map(num)
+                        .collect();
                     Detected {
                         season: nums.first().copied(),
                         episodes: nums.iter().skip(1).step_by(2).copied().collect(),
@@ -166,16 +217,28 @@ pub fn detect(name: &str, mode: MatchMode) -> Option<Detected> {
                     },
                 },
                 10 => unreachable!(),
-                14 => Detected { season: None, episodes: numbers(&c[2]) },
-                15 => Detected { season: num(&c[1]).filter(|s| *s > 0), episodes: num(&c[2]).into_iter().collect() },
-                16 => Detected { season: None, episodes: num(&c[1]).into_iter().collect() },
+                14 => Detected {
+                    season: None,
+                    episodes: numbers(&c[2]),
+                },
+                15 => Detected {
+                    season: num(&c[1]).filter(|s| *s > 0),
+                    episodes: num(&c[2]).into_iter().collect(),
+                },
+                16 => Detected {
+                    season: None,
+                    episodes: num(&c[1]).into_iter().collect(),
+                },
                 _ => continue,
             };
             // Sanity limits from the sheet.
             if d.season.is_some_and(|s| s > season_max) {
                 continue;
             }
-            if d.episodes.iter().any(|&e| e > episode_max && d.season.is_some()) {
+            if d.episodes
+                .iter()
+                .any(|&e| e > episode_max && d.season.is_some())
+            {
                 continue;
             }
             if d.season.is_none() && d.episodes.iter().any(|&e| e > abs_max) {
@@ -197,7 +260,8 @@ pub struct MovieName {
 }
 
 /// Quality tags that end the title (estimated: the program's own list was not read).
-const QUALITY_TAG: &str = r"(?i)[\s(\[-]+(\d{3,4}p|bluray|brrip|webrip|web[ -]?dl|hdtv|dvdrip|x26[45]|h\.?26[45]|hevc)\b";
+const QUALITY_TAG: &str =
+    r"(?i)[\s(\[-]+(\d{3,4}p|bluray|brrip|webrip|web[ -]?dl|hdtv|dvdrip|x26[45]|h\.?26[45]|hevc)\b";
 /// Years a movie name may carry: DateMatcher.DEFAULT_SANITY (1930 to 2040) filters the found years.
 const YEAR_RANGE_START: u32 = 1930;
 const YEAR_RANGE_END: u32 = 2040;
@@ -209,19 +273,34 @@ pub fn parse_movie(stem: &str) -> MovieName {
     // The program's YEAR pattern: a whole-word 19xx or 20xx, then the year window is checked.
     let year_re = YEAR.get_or_init(|| Regex::new(r"\b(?:19|20)[0-9]{2}\b").unwrap());
     let tag_re = TAG.get_or_init(|| Regex::new(QUALITY_TAG).unwrap());
-    let cut = tag_re.find(&spaced).ok().flatten().map(|m| m.start()).unwrap_or(spaced.len());
+    let cut = tag_re
+        .find(&spaced)
+        .ok()
+        .flatten()
+        .map(|m| m.start())
+        .unwrap_or(spaced.len());
     let head = &spaced[..cut];
     let year_match = year_re
         .find_iter(head)
         .filter_map(|m| m.ok())
-        .filter(|m| num(m.as_str()).is_some_and(|y| (YEAR_RANGE_START..=YEAR_RANGE_END).contains(&y)))
+        .filter(|m| {
+            num(m.as_str()).is_some_and(|y| (YEAR_RANGE_START..=YEAR_RANGE_END).contains(&y))
+        })
         .last();
     let (title_part, year) = match year_match {
         Some(m) => (&head[..m.start()], num(m.as_str())),
         None => (head, None),
     };
-    let title = title_part.trim().trim_end_matches(['(', '[', '-', ' ']).trim().to_string();
-    let title = if title.is_empty() { head.trim().to_string() } else { title };
+    let title = title_part
+        .trim()
+        .trim_end_matches(['(', '[', '-', ' '])
+        .trim()
+        .to_string();
+    let title = if title.is_empty() {
+        head.trim().to_string()
+    } else {
+        title
+    };
     MovieName { title, year }
 }
 
@@ -229,10 +308,16 @@ pub fn parse_movie(stem: &str) -> MovieName {
 pub fn validate_name(s: &str) -> String {
     let mut out: String = s
         .chars()
-        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
+        .filter(|c| {
+            !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()
+        })
         .collect();
     loop {
-        let trimmed = out.trim().trim_start_matches('.').trim_end_matches('.').to_string();
+        let trimmed = out
+            .trim()
+            .trim_start_matches('.')
+            .trim_end_matches('.')
+            .to_string();
         let trimmed = if trimmed.chars().count() > NAME_LIMIT {
             trimmed.chars().take(NAME_LIMIT).collect()
         } else {
@@ -325,7 +410,9 @@ fn apply_method(value: String, call: &str) -> String {
             .into_owned(),
         // Normalization.normalizeSpace: `[:?._]` to a space and trim, then `\s+` to the separator and trim.
         "space" => {
-            let a = SPACE_SEP.get_or_init(|| Regex::new(r"[:?._]").unwrap()).replace_all(&value, " ");
+            let a = SPACE_SEP
+                .get_or_init(|| Regex::new(r"[:?._]").unwrap())
+                .replace_all(&value, " ");
             let a = a.trim();
             SPACE_RUN
                 .get_or_init(|| Regex::new(r"\s+").unwrap())
@@ -394,13 +481,21 @@ pub struct PlanItem {
 }
 
 fn stem_and_ext(p: &Path) -> (String, String) {
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = p.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = p
+        .extension()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     (stem, ext)
 }
 
 fn ext_of(p: &Path) -> String {
-    p.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
+    p.extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 /// Input for building the preview.
@@ -428,7 +523,10 @@ pub fn plan(files: &[(PathBuf, String)], s: &Settings) -> Vec<PlanItem> {
         items.push(item);
     }
     // A subtitle next to a renamed video follows it and keeps its language part (".en").
-    for (sub, _) in files.iter().filter(|(p, _)| SUBTITLE_EXT.contains(&ext_of(p).as_str())) {
+    for (sub, _) in files
+        .iter()
+        .filter(|(p, _)| SUBTITLE_EXT.contains(&ext_of(p).as_str()))
+    {
         let (sub_stem, sub_ext) = stem_and_ext(sub);
         let follow = items.iter().find_map(|v| {
             let (video_stem, _) = stem_and_ext(&v.src);
@@ -443,7 +541,11 @@ pub fn plan(files: &[(PathBuf, String)], s: &Settings) -> Vec<PlanItem> {
             detected: "subtitle".into(),
             title: String::new(),
             dst: follow.clone(),
-            status: if follow.is_some() { "ready (follows its video)".into() } else { "no renamed video to follow".into() },
+            status: if follow.is_some() {
+                "ready (follows its video)".into()
+            } else {
+                "no renamed video to follow".into()
+            },
         });
     }
     // Two files that would get the same name are flagged, not renamed.
@@ -465,6 +567,12 @@ fn plan_episode(path: &Path, stem: &str, title_override: &str, s: &Settings) -> 
     let Some(det) = detect(stem, s.mode) else {
         return no_match(path, "no season or episode number found");
     };
+    if det.episodes.len() > 1 {
+        return no_match(
+            path,
+            "multi-episode file: not renamed, because only one episode per file is matched",
+        );
+    }
     let episode = det.episodes[0];
     let season = det.season;
     let found = s
@@ -472,8 +580,9 @@ fn plan_episode(path: &Path, stem: &str, title_override: &str, s: &Settings) -> 
         .iter()
         .find(|e| season.is_some_and(|sn| sn == e.season) && e.number == episode)
         .or_else(|| {
-            // Opportunistic also takes a match on the episode number alone.
-            if s.mode == MatchMode::Opportunistic {
+            // Opportunistic also takes a match on the episode number alone, but only when the
+            // file has no season at all. A season that was found must match.
+            if s.mode == MatchMode::Opportunistic && season.is_none() {
                 s.episodes.iter().find(|e| e.number == episode)
             } else {
                 None
@@ -495,7 +604,12 @@ fn plan_episode(path: &Path, stem: &str, title_override: &str, s: &Settings) -> 
         year: None,
         subtitle: String::new(),
     };
-    build(path, &render(s.format, &ctx), format!("S{:02}E{:02}", entry.season, entry.number), title)
+    build(
+        path,
+        &render(s.format, &ctx),
+        format!("S{:02}E{:02}", entry.season, entry.number),
+        title,
+    )
 }
 
 fn plan_movie(path: &Path, stem: &str, title_override: &str, s: &Settings) -> PlanItem {
@@ -533,7 +647,11 @@ fn no_match(path: &Path, why: &str) -> PlanItem {
 fn build(path: &Path, rendered: &str, detected: String, title: String) -> PlanItem {
     let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
     // "/" in a format makes folders; each part is cleaned on its own.
-    let parts: Vec<String> = rendered.split('/').map(validate_name).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<String> = rendered
+        .split('/')
+        .map(validate_name)
+        .filter(|p| !p.is_empty())
+        .collect();
     if parts.is_empty() {
         return no_match(path, "the new name is empty");
     }
@@ -543,14 +661,24 @@ fn build(path: &Path, rendered: &str, detected: String, title: String) -> PlanIt
         dst.push(p);
     }
     let last = &parts[parts.len() - 1];
-    let file = if ext.is_empty() { last.clone() } else { format!("{last}.{ext}") };
+    let file = if ext.is_empty() {
+        last.clone()
+    } else {
+        format!("{last}.{ext}")
+    };
     dst.push(file);
     let status = if dst == path {
         "already named this way".to_string()
     } else {
         "ready".to_string()
     };
-    PlanItem { src: path.to_path_buf(), detected, title, dst: Some(dst), status }
+    PlanItem {
+        src: path.to_path_buf(),
+        detected,
+        title,
+        dst: Some(dst),
+        status,
+    }
 }
 
 /// One finished operation, kept for undo.
@@ -609,16 +737,24 @@ pub fn execute(plan: &[PlanItem], action: Action, conflict: Conflict) -> (Vec<St
                 continue;
             }
         };
-        if let Some(parent) = dst.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                log.push(format!("{}: could not make folder: {e}", file_name(&item.src)));
-                continue;
-            }
+        if let Some(parent) = dst.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            log.push(format!(
+                "{}: could not make folder: {e}",
+                file_name(&item.src)
+            ));
+            continue;
         }
         match perform(action, &item.src, &dst) {
             Ok(()) => {
                 log.push(format!("{} -> {}", file_name(&item.src), file_name(&dst)));
-                ops.push(Op { action, src: item.src.clone(), dst, replaced });
+                ops.push(Op {
+                    action,
+                    src: item.src.clone(),
+                    dst,
+                    replaced,
+                });
             }
             Err(e) => log.push(format!("{}: {e}", file_name(&item.src))),
         }
@@ -637,7 +773,9 @@ fn perform(action: Action, src: &Path, dst: &Path) -> Result<(), String> {
         #[cfg(windows)]
         Action::Symlink => std::os::windows::fs::symlink_file(src, dst),
         #[cfg(not(windows))]
-        Action::Symlink => Err(std::io::Error::other("symbolic links are not supported on this system")),
+        Action::Symlink => Err(std::io::Error::other(
+            "symbolic links are not supported on this system",
+        )),
         Action::Test => Ok(()),
     };
     r.map_err(|e| e.to_string())
@@ -648,7 +786,10 @@ pub fn undo(ops: &[Op]) -> Vec<String> {
     let mut log = Vec::new();
     for op in ops.iter().rev() {
         if op.replaced {
-            log.push(format!("{}: cannot undo, the old file was replaced", file_name(&op.dst)));
+            log.push(format!(
+                "{}: cannot undo, the old file was replaced",
+                file_name(&op.dst)
+            ));
             continue;
         }
         let r = match op.action {
@@ -664,7 +805,9 @@ pub fn undo(ops: &[Op]) -> Vec<String> {
 }
 
 pub fn file_name(p: &Path) -> String {
-    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -686,7 +829,12 @@ mod tests {
 
     #[test]
     fn detects_season_and_episode() {
-        assert_eq!(detect("Firefly.S01E02.720p", MatchMode::Opportunistic).unwrap().season, Some(1));
+        assert_eq!(
+            detect("Firefly.S01E02.720p", MatchMode::Opportunistic)
+                .unwrap()
+                .season,
+            Some(1)
+        );
         let d = detect("Firefly 1x02 Serenity", MatchMode::Opportunistic).unwrap();
         assert_eq!((d.season, d.episodes.clone()), (Some(1), vec![2]));
         assert!(detect("random file", MatchMode::Strict).is_none());
@@ -696,23 +844,46 @@ mod tests {
     fn parses_episode_list_lines() {
         let eps = parse_episode_list("S01E02 Serenity\nnot an episode\n1x03 Bushwhacked");
         assert_eq!(eps.len(), 2);
-        assert_eq!((eps[1].season, eps[1].number, eps[1].title.as_str()), (1, 3, "Bushwhacked"));
+        assert_eq!(
+            (eps[1].season, eps[1].number, eps[1].title.as_str()),
+            (1, 3, "Bushwhacked")
+        );
     }
 
     #[test]
     fn renders_default_episode_format() {
-        assert_eq!(render("{n} - {s00e00} - {t}{subt}", &ctx()), "Firefly - S01E02 - Serenity");
+        assert_eq!(
+            render("{n} - {s00e00} - {t}{subt}", &ctx()),
+            "Firefly - S01E02 - Serenity"
+        );
     }
 
     #[test]
     fn renders_movie_format_with_colon_and_year() {
-        let c = Ctx { name: "Avatar: The Way".into(), season: None, episode: None, title: String::new(), year: Some(2009), subtitle: String::new() };
-        assert_eq!(render("{n.colon(' - ')} ({y}){subt}", &c), "Avatar - The Way (2009)");
+        let c = Ctx {
+            name: "Avatar: The Way".into(),
+            season: None,
+            episode: None,
+            title: String::new(),
+            year: Some(2009),
+            subtitle: String::new(),
+        };
+        assert_eq!(
+            render("{n.colon(' - ')} ({y}){subt}", &c),
+            "Avatar - The Way (2009)"
+        );
     }
 
     #[test]
     fn renders_space_and_pad_like_the_program() {
-        let c = Ctx { name: "a.b_c".into(), season: Some(1), episode: Some(7), title: String::new(), year: None, subtitle: String::new() };
+        let c = Ctx {
+            name: "a.b_c".into(),
+            season: Some(1),
+            episode: Some(7),
+            title: String::new(),
+            year: None,
+            subtitle: String::new(),
+        };
         assert_eq!(render("{n.space('-')}", &c), "a-b-c");
         assert_eq!(render("{e.pad(3)} {sxe}", &c), "007 1x07");
     }
@@ -731,21 +902,74 @@ mod tests {
             (dir.join("notes.txt"), String::new()),
         ];
         let eps = parse_episode_list("S01E02 Serenity");
-        let s = Settings { kind: Kind::Episode, mode: MatchMode::Opportunistic, format: DEFAULT_EP, series: "Firefly", episodes: &eps };
+        let s = Settings {
+            kind: Kind::Episode,
+            mode: MatchMode::Opportunistic,
+            format: DEFAULT_EP,
+            series: "Firefly",
+            episodes: &eps,
+        };
         let plan = plan(&files, &s);
         assert_eq!(plan.len(), 2, "the txt file is not part of the plan");
-        assert_eq!(plan[0].dst.as_deref(), Some(dir.join("Firefly - S01E02 - Serenity.mkv").as_path()));
-        assert_eq!(plan[1].dst.as_deref(), Some(dir.join("Firefly - S01E02 - Serenity.en.srt").as_path()));
+        assert_eq!(
+            plan[0].dst.as_deref(),
+            Some(dir.join("Firefly - S01E02 - Serenity.mkv").as_path())
+        );
+        assert_eq!(
+            plan[1].dst.as_deref(),
+            Some(dir.join("Firefly - S01E02 - Serenity.en.srt").as_path())
+        );
     }
 
     #[test]
     fn strict_episode_needs_the_season_too() {
         let files = vec![(Path::new("x").join("Firefly.E02.mkv"), String::new())];
         let eps = parse_episode_list("S01E02 Serenity");
-        let strict = Settings { kind: Kind::Episode, mode: MatchMode::Strict, format: DEFAULT_EP, series: "Firefly", episodes: &eps };
+        let strict = Settings {
+            kind: Kind::Episode,
+            mode: MatchMode::Strict,
+            format: DEFAULT_EP,
+            series: "Firefly",
+            episodes: &eps,
+        };
         assert!(plan(&files, &strict)[0].dst.is_none());
-        let loose = Settings { mode: MatchMode::Opportunistic, ..strict };
+        let loose = Settings {
+            mode: MatchMode::Opportunistic,
+            ..strict
+        };
         assert!(plan(&files, &loose)[0].dst.is_some());
+    }
+
+    #[test]
+    fn number_only_match_needs_a_file_without_season() {
+        let eps = parse_episode_list("S01E02 Serenity");
+        let loose = Settings {
+            kind: Kind::Episode,
+            mode: MatchMode::Opportunistic,
+            format: DEFAULT_EP,
+            series: "Firefly",
+            episodes: &eps,
+        };
+        let other_season = vec![(Path::new("x").join("Firefly.S02E02.mkv"), String::new())];
+        assert!(plan(&other_season, &loose)[0].dst.is_none());
+        let no_season = vec![(Path::new("x").join("Firefly.E02.mkv"), String::new())];
+        assert!(plan(&no_season, &loose)[0].dst.is_some());
+    }
+
+    #[test]
+    fn multi_episode_file_is_left_unmatched() {
+        let eps = parse_episode_list("S01E02 Serenity\nS01E03 Bushwhacked");
+        let loose = Settings {
+            kind: Kind::Episode,
+            mode: MatchMode::Opportunistic,
+            format: DEFAULT_EP,
+            series: "Firefly",
+            episodes: &eps,
+        };
+        let files = vec![(Path::new("x").join("Firefly.S01E02-E03.mkv"), String::new())];
+        let item = &plan(&files, &loose)[0];
+        assert!(item.dst.is_none());
+        assert!(item.status.starts_with("multi-episode"));
     }
 
     #[test]

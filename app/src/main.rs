@@ -535,15 +535,11 @@ impl App {
             self.add_log("That source folder does not exist.");
             return;
         }
-        // A disc with an AACS folder is protected. This app does not decrypt it,
-        // so there is nothing to scan: stop here instead of ripping encrypted data.
-        if folder.join("AACS").is_dir() {
-            self.add_log("This disc uses AACS copy protection, which this app cannot read.");
-            return;
-        }
-        // BD+ protection lives in BDMV/BDSVM. Same treatment as AACS.
-        if folder.join("BDMV").join("BDSVM").is_dir() {
-            self.add_log("This disc uses BD+ copy protection, which this app cannot read.");
+        // A protected disc is not decrypted by this app, so stop here instead of ripping encrypted data.
+        if let Some(kind) = disc::protection(&folder) {
+            self.add_log(format!(
+                "This disc uses {kind} copy protection, which this app cannot read."
+            ));
             return;
         }
         let (tx, rx) = mpsc::channel();
