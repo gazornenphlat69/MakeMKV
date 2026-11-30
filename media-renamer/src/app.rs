@@ -56,7 +56,10 @@ impl App {
     fn add_path(&mut self, p: PathBuf) {
         if p.is_dir() {
             if let Ok(rd) = std::fs::read_dir(&p) {
-                let mut found: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|x| x.is_file()).collect();
+                let mut found: Vec<PathBuf> = rd
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|x| x.is_file())
+                    .collect();
                 found.sort();
                 for f in found {
                     self.push_file(f);
@@ -69,7 +72,10 @@ impl App {
 
     fn push_file(&mut self, p: PathBuf) {
         if !self.files.iter().any(|f| f.path == p) {
-            self.files.push(FileRow { path: p, title: String::new() });
+            self.files.push(FileRow {
+                path: p,
+                title: String::new(),
+            });
         }
     }
 
@@ -89,7 +95,11 @@ impl App {
 
     fn plan(&self) -> Vec<PlanItem> {
         let episodes: Vec<Episode> = engine::parse_episode_list(&self.episode_text);
-        let files: Vec<(PathBuf, String)> = self.files.iter().map(|f| (f.path.clone(), f.title.clone())).collect();
+        let files: Vec<(PathBuf, String)> = self
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.title.clone()))
+            .collect();
         let settings = Settings {
             kind: self.kind,
             mode: self.mode,
@@ -105,10 +115,10 @@ impl App {
         self.log = lines;
         if self.action != Action::Test {
             for op in &ops {
-                if op.action == Action::Move {
-                    if let Some(row) = self.files.iter_mut().find(|f| f.path == op.src) {
-                        row.path = op.dst.clone();
-                    }
+                if op.action == Action::Move
+                    && let Some(row) = self.files.iter_mut().find(|f| f.path == op.src)
+                {
+                    row.path = op.dst.clone();
                 }
             }
             if !ops.is_empty() {
@@ -121,10 +131,10 @@ impl App {
         let ops = std::mem::take(&mut self.undo);
         self.log = engine::undo(&ops);
         for op in &ops {
-            if op.action == Action::Move {
-                if let Some(row) = self.files.iter_mut().find(|f| f.path == op.dst) {
-                    row.path = op.src.clone();
-                }
+            if op.action == Action::Move
+                && let Some(row) = self.files.iter_mut().find(|f| f.path == op.dst)
+            {
+                row.path = op.src.clone();
             }
         }
     }
@@ -143,7 +153,13 @@ fn save_png(path: &Path, img: &egui::ColorImage) -> Result<(), String> {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Files dropped on the window.
-        let dropped: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
         for p in dropped {
             self.add_path(p);
         }
@@ -152,18 +168,21 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.heading("Media Renamer");
                 ui.separator();
-                if ui.button("Add files…").clicked() {
-                    if let Some(paths) = rfd::FileDialog::new().set_title("Add files").pick_files() {
-                        for p in paths {
-                            self.add_path(p);
-                        }
+                if ui.button("Add files…").clicked()
+                    && let Some(paths) = rfd::FileDialog::new().set_title("Add files").pick_files()
+                {
+                    for p in paths {
+                        self.add_path(p);
                     }
                 }
                 if ui.button("Clear list").clicked() {
                     self.files.clear();
                 }
                 let can_undo = !self.undo.is_empty();
-                if ui.add_enabled(can_undo, egui::Button::new("Undo last rename")).clicked() {
+                if ui
+                    .add_enabled(can_undo, egui::Button::new("Undo last rename"))
+                    .clicked()
+                {
                     self.run_undo();
                 }
             });
@@ -240,24 +259,31 @@ impl eframe::App for App {
         let plan = self.plan();
         let ready = plan.iter().filter(|p| p.dst.is_some()).count();
 
-        egui::Panel::bottom("bottom").default_size(150.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let label = match self.action {
-                    Action::Test => format!("Check {ready} file(s)"),
-                    _ => format!("{} {ready} file(s)", action_verb(self.action)),
-                };
-                if ui.add_enabled(ready > 0, egui::Button::new(label)).clicked() {
-                    self.run_rename(&plan);
-                }
-                ui.label(format!("{} file(s) in the list", self.files.len()));
+        egui::Panel::bottom("bottom")
+            .default_size(150.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let label = match self.action {
+                        Action::Test => format!("Check {ready} file(s)"),
+                        _ => format!("{} {ready} file(s)", action_verb(self.action)),
+                    };
+                    if ui
+                        .add_enabled(ready > 0, egui::Button::new(label))
+                        .clicked()
+                    {
+                        self.run_rename(&plan);
+                    }
+                    ui.label(format!("{} file(s) in the list", self.files.len()));
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &self.log {
+                            ui.monospace(line);
+                        }
+                    });
             });
-            ui.separator();
-            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-                for line in &self.log {
-                    ui.monospace(line);
-                }
-            });
-        });
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
             if self.files.is_empty() {
@@ -269,49 +295,59 @@ impl eframe::App for App {
                 return;
             }
             // Movie titles can be typed by hand; the preview shows the result.
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Grid::new("preview").striped(true).num_columns(5).spacing([14.0, 6.0]).show(ui, |ui| {
-                    ui.strong("File");
-                    ui.strong("Found");
-                    ui.strong("Title");
-                    ui.strong("New name");
-                    ui.strong("Status");
-                    ui.end_row();
-                    for row in self.files.iter_mut() {
-                        ui.label(engine::file_name(&row.path));
-                        match plan.iter().find(|p| p.src == row.path) {
-                            Some(p) => {
-                                ui.label(p.detected.as_str());
-                                if self.kind == Kind::Movie {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut row.title)
-                                            .desired_width(180.0)
-                                            .hint_text(p.title.as_str()),
-                                    );
-                                } else {
-                                    ui.label(p.title.as_str());
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("preview")
+                        .striped(true)
+                        .num_columns(5)
+                        .spacing([14.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.strong("File");
+                            ui.strong("Found");
+                            ui.strong("Title");
+                            ui.strong("New name");
+                            ui.strong("Status");
+                            ui.end_row();
+                            for row in self.files.iter_mut() {
+                                ui.label(engine::file_name(&row.path));
+                                match plan.iter().find(|p| p.src == row.path) {
+                                    Some(p) => {
+                                        ui.label(p.detected.as_str());
+                                        if self.kind == Kind::Movie {
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut row.title)
+                                                    .desired_width(180.0)
+                                                    .hint_text(p.title.as_str()),
+                                            );
+                                        } else {
+                                            ui.label(p.title.as_str());
+                                        }
+                                        let new_name = p
+                                            .dst
+                                            .as_ref()
+                                            .map(|d| engine::file_name(d))
+                                            .unwrap_or_default();
+                                        ui.label(new_name);
+                                        let color = if p.dst.is_some() {
+                                            egui::Color32::from_rgb(40, 140, 60)
+                                        } else {
+                                            egui::Color32::from_rgb(190, 110, 20)
+                                        };
+                                        ui.colored_label(color, p.status.as_str());
+                                    }
+                                    None => {
+                                        ui.label("");
+                                        ui.label("");
+                                        ui.label("");
+                                        ui.label("");
+                                        ui.label("not a video, subtitle or folder we rename");
+                                    }
                                 }
-                                let new_name = p.dst.as_ref().map(|d| engine::file_name(d)).unwrap_or_default();
-                                ui.label(new_name);
-                                let color = if p.dst.is_some() {
-                                    egui::Color32::from_rgb(40, 140, 60)
-                                } else {
-                                    egui::Color32::from_rgb(190, 110, 20)
-                                };
-                                ui.colored_label(color, p.status.as_str());
+                                ui.end_row();
                             }
-                            None => {
-                                ui.label("");
-                                ui.label("");
-                                ui.label("");
-                                ui.label("");
-                                ui.label("not a video, subtitle or folder we rename");
-                            }
-                        }
-                        ui.end_row();
-                    }
+                        });
                 });
-            });
         });
 
         self.screenshot_step(ui.ctx());
@@ -321,7 +357,9 @@ impl eframe::App for App {
 impl App {
     /// With --screenshot: after about 120 frames, save the window and quit.
     fn screenshot_step(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.shot_path.clone() else { return };
+        let Some(path) = self.shot_path.clone() else {
+            return;
+        };
         self.frames += 1;
         if self.frames >= SCREENSHOT_FRAMES && !self.shot_asked {
             self.shot_asked = true;
