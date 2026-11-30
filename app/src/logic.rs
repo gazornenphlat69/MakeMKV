@@ -20,6 +20,8 @@ pub struct Segment {
     pub path: PathBuf,
     pub offset: u64,
     pub len: u64,
+    /// Start and end in seconds of the part of the clip to keep. None keeps the whole piece.
+    pub cut: Option<(f64, f64)>,
 }
 
 impl Segment {
@@ -29,7 +31,21 @@ impl Segment {
             path,
             offset: 0,
             len,
+            cut: None,
         }
+    }
+}
+
+/// ffmpeg input options that keep only the cut part of a clip. Empty when there is no cut.
+pub fn cut_args(seg: &Segment) -> Vec<String> {
+    match seg.cut {
+        Some((start, end)) => vec![
+            "-ss".into(),
+            format!("{start:.6}"),
+            "-t".into(),
+            format!("{:.6}", end - start),
+        ],
+        None => Vec::new(),
     }
 }
 
@@ -285,7 +301,7 @@ mod tests {
             dir.join("title03.mkv")
         );
         assert_eq!(
-            output_path(dir, "title%02u.mkv", 3, "d", |_| true),
+            output_path(dir, "title%02u.mkv", 3, "d", |p| p.ends_with("title03.mkv")),
             dir.join("title03_t03.mkv")
         );
     }
@@ -298,6 +314,19 @@ mod tests {
             output_path(dir, "title%02u.mkv", 3, "d", taken),
             dir.join("title03_t04.mkv")
         );
+    }
+
+    #[test]
+    fn cut_args_keep_only_the_cut_part() {
+        let mut seg = Segment {
+            path: PathBuf::from("a.m2ts"),
+            offset: 0,
+            len: 100,
+            cut: Some((10.0, 40.0)),
+        };
+        assert_eq!(cut_args(&seg), vec!["-ss", "10.000000", "-t", "30.000000"]);
+        seg.cut = None;
+        assert!(cut_args(&seg).is_empty());
     }
 
     #[test]
@@ -376,12 +405,14 @@ mod tests {
             path: file.clone(),
             offset: 0,
             len: 50,
+            cut: None,
         };
         assert_eq!(direct_path(std::slice::from_ref(&part)), None);
         let second = Segment {
             path: file.clone(),
             offset: 50,
             len: 50,
+            cut: None,
         };
         assert_eq!(direct_path(&[whole, second]), None);
         let _ = std::fs::remove_dir_all(&dir);

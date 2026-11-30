@@ -91,7 +91,7 @@ fn blu_ray_root(folder: &Path) -> Option<PathBuf> {
 }
 
 /// One title per playlist. Playlists whose clips are missing, and exact repeats, are left out.
-/// Each clip is played whole: the playlist's in and out points are not cut yet.
+/// A playlist with one clip keeps the clip's in and out points. Longer playlists still play each clip whole.
 fn blu_ray_titles(bdmv: &Path, disc: Option<&str>) -> Option<Vec<FoundTitle>> {
     let entries = std::fs::read_dir(bdmv.join("PLAYLIST")).ok()?;
     let mut lists: Vec<PathBuf> = entries
@@ -118,7 +118,20 @@ fn blu_ray_titles(bdmv: &Path, disc: Option<&str>) -> Option<Vec<FoundTitle>> {
         }
         let sources: Vec<Segment> = items
             .iter()
-            .map(|i| Segment::whole(bdmv.join("STREAM").join(format!("{}.m2ts", i.clip))))
+            .map(|i| {
+                let mut seg =
+                    Segment::whole(bdmv.join("STREAM").join(format!("{}.m2ts", i.clip)));
+                if items.len() == 1 {
+                    let (start, end) = (
+                        logic::ticks_to_secs(i.in_time),
+                        logic::ticks_to_secs(i.out_time),
+                    );
+                    if end > start {
+                        seg.cut = Some((start, end));
+                    }
+                }
+                seg
+            })
             .collect();
         if sources.iter().any(|s| !s.path.is_file()) || seen.contains(&sources) {
             continue;
@@ -159,7 +172,7 @@ fn dvd_root(folder: &Path) -> Option<PathBuf> {
 /// program (title) becomes its own title. Without a usable IFO, the whole title set is one title.
 fn dvd_titles(video_ts: &Path, disc: Option<&str>) -> (Vec<FoundTitle>, Vec<String>) {
     let Ok(entries) = std::fs::read_dir(video_ts) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut parts: BTreeMap<u32, Vec<(u32, PathBuf)>> = BTreeMap::new();
     let mut menus: BTreeMap<u32, PathBuf> = BTreeMap::new();
@@ -222,6 +235,7 @@ fn dvd_titles(video_ts: &Path, disc: Option<&str>) -> (Vec<FoundTitle>, Vec<Stri
                             path: path.clone(),
                             offset: 0,
                             len: *len,
+                            cut: None,
                         })
                         .collect(),
                     duration_secs: None,
@@ -248,6 +262,7 @@ fn cell_segments(files: &[(PathBuf, u64)], cells: &[(u32, u32)]) -> Vec<Segment>
                     path: path.clone(),
                     offset: from - lo,
                     len: to - from,
+                    cut: None,
                 });
             }
         }
@@ -266,6 +281,10 @@ mod tests {
     }
 
     fn mpls(clip: &str, out_ticks: u32) -> Vec<u8> {
+        mpls_in(clip, 0, out_ticks)
+    }
+
+    fn mpls_in(clip: &str, in_ticks: u32, out_ticks: u32) -> Vec<u8> {
         let mut b = b"MPLS0200".to_vec();
         b.extend_from_slice(&20u32.to_be_bytes());
         b.resize(20, 0);
@@ -274,9 +293,26 @@ mod tests {
         b.extend_from_slice(clip.as_bytes());
         b.extend_from_slice(b"M2TS");
         b.extend_from_slice(&[0, 0, 0]);
-        b.extend_from_slice(&0u32.to_be_bytes());
+        b.extend_from_slice(&in_ticks.to_be_bytes());
         b.extend_from_slice(&out_ticks.to_be_bytes());
         b
+    }
+
+    #[test]
+    fn blu_ray_single_clip_keeps_in_and_out_points() {
+        let root = temp("bd_cut");
+        std::fs::create_dir_all(root.join("BDMV/PLAYLIST")).unwrap();
+        std::fs::create_dir_all(root.join("BDMV/STREAM")).unwrap();
+        std::fs::write(
+            root.join("BDMV/PLAYLIST/00801.mpls"),
+            mpls_in("00002", 45_000 * 10, 45_000 * 40),
+        )
+        .unwrap();
+        std::fs::write(root.join("BDMV/STREAM/00002.m2ts"), vec![0u8; 10]).unwrap();
+        let found = find_disc_titles(&root).unwrap();
+        assert_eq!(found.titles[0].duration_secs, Some(30.0));
+        assert_eq!(found.titles[0].sources[0].cut, Some((10.0, 40.0)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
