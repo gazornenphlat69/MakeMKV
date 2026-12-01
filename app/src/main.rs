@@ -264,6 +264,28 @@ fn append_log(path: &Path, text: &str) {
 }
 
 /// Remuxes one title to MKV, copying the video, audio and subtitle streams without re-encoding.
+/// A concat list file, removed when the job ends.
+struct TempList(PathBuf);
+
+impl TempList {
+    fn write(sources: &[Segment], out: &Path) -> Result<Self, String> {
+        let stem = out
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let path = std::env::temp_dir().join(format!("make_mkv_{}_{stem}.txt", std::process::id()));
+        std::fs::write(&path, logic::concat_list(sources))
+            .map_err(|e| format!("could not write the clip list ({e})"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempList {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn convert(
     job: &Job,
     cancel: &AtomicBool,
@@ -271,7 +293,16 @@ fn convert(
     tools: &Tools,
 ) -> Result<(), String> {
     let direct = logic::direct_path(&job.title.sources);
-    if direct.is_none() && job.title.sources.iter().any(|s| s.cut.is_some()) {
+    // Several clips with cut points are joined by the concat demuxer, which applies each clip's in and out points.
+    let list = if job.title.sources.len() > 1 && job.title.sources.iter().any(|s| s.cut.is_some()) {
+        if job.title.sources.iter().any(|s| s.offset != 0) {
+            return Err("cut clips must be whole files".into());
+        }
+        Some(TempList::write(&job.title.sources, &job.out)?)
+    } else {
+        None
+    };
+    if direct.is_none() && list.is_none() && job.title.sources.iter().any(|s| s.cut.is_some()) {
         return Err("a cut clip must be read as one whole file".into());
     }
     let mut cmd = hidden(Command::new(&tools.ffmpeg));
@@ -283,15 +314,19 @@ fn convert(
         "pipe:1",
         "-n",
     ]);
-    match direct {
-        Some(path) => {
+    match (direct, &list) {
+        (_, Some(list)) => {
+            cmd.args(["-nostdin", "-f", "concat", "-safe", "0", "-i"])
+                .arg(&list.0);
+        }
+        (Some(path), None) => {
             if let Some(seg) = job.title.sources.first() {
                 cmd.args(logic::cut_args(seg));
             }
             cmd.args(["-nostdin", "-i"]).arg(path);
         }
         // Several pieces are fed in order through stdin, so they play as one stream.
-        None => {
+        (None, None) => {
             cmd.args([
                 "-probesize",
                 "64M",

@@ -23,8 +23,8 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Media Renamer",
         options,
-        Box::new(move |_cc| {
-            let app: Box<dyn eframe::App> = Box::new(app::App::new(shot.clone()));
+        Box::new(move |cc| {
+            let app: Box<dyn eframe::App> = Box::new(app::App::new(shot.clone(), cc.storage));
             Ok(app)
         }),
     )

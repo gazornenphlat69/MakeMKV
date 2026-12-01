@@ -51,19 +51,19 @@ const NAME_LIMIT: usize = 247;
 /// Highest number tried for "name (n).ext" when a name is taken.
 const AUTO_NUMBER_MAX: u32 = 99;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Episode,
     Movie,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum MatchMode {
     Opportunistic,
     Strict,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     Move,
     Copy,
@@ -72,7 +72,7 @@ pub enum Action {
     Test,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Conflict {
     Skip,
     Replace,

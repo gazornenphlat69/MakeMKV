@@ -10,6 +10,35 @@ const DEFAULT_MOVIE_FORMAT: &str = "{n.colon(' - ')} ({y})";
 /// How many folders below a dropped folder are read.
 const MAX_FOLDER_DEPTH: usize = 6;
 const SCREENSHOT_FRAMES: u32 = 120;
+const STORAGE_KEY: &str = "renamer_settings";
+
+/// What is kept between sessions: the settings, the series and the typed episode list.
+/// The file list is not kept.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Saved {
+    kind: Kind,
+    mode: MatchMode,
+    action: Action,
+    conflict: Conflict,
+    format: String,
+    series: String,
+    episode_text: String,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            kind: Kind::Episode,
+            mode: MatchMode::Opportunistic,
+            action: Action::Move,
+            conflict: Conflict::Skip,
+            format: DEFAULT_EPISODE_FORMAT.into(),
+            series: String::new(),
+            episode_text: String::new(),
+        }
+    }
+}
 
 /// One file in the list, plus the title typed by hand (movies).
 struct FileRow {
@@ -36,15 +65,18 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(shot_path: Option<PathBuf>) -> Self {
+    pub fn new(shot_path: Option<PathBuf>, storage: Option<&dyn eframe::Storage>) -> Self {
+        let saved: Saved = storage
+            .and_then(|s| eframe::get_value(s, STORAGE_KEY))
+            .unwrap_or_default();
         Self {
-            kind: Kind::Episode,
-            mode: MatchMode::Opportunistic,
-            action: Action::Move,
-            conflict: Conflict::Skip,
-            format: DEFAULT_EPISODE_FORMAT.into(),
-            series: String::new(),
-            episode_text: String::new(),
+            kind: saved.kind,
+            mode: saved.mode,
+            action: saved.action,
+            conflict: saved.conflict,
+            format: saved.format,
+            series: saved.series,
+            episode_text: saved.episode_text,
             files: Vec::new(),
             log: vec!["Drop video files here, or use Add files.".into()],
             undo: Vec::new(),
@@ -160,6 +192,19 @@ fn save_png(path: &Path, img: &egui::ColorImage) -> Result<(), String> {
 }
 
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let saved = Saved {
+            kind: self.kind,
+            mode: self.mode,
+            action: self.action,
+            conflict: self.conflict,
+            format: self.format.clone(),
+            series: self.series.clone(),
+            episode_text: self.episode_text.clone(),
+        };
+        eframe::set_value(storage, STORAGE_KEY, &saved);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Files dropped on the window.
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
