@@ -280,13 +280,20 @@ pub fn parse_movie(stem: &str) -> MovieName {
         .map(|m| m.start())
         .unwrap_or(spaced.len());
     let head = &spaced[..cut];
-    let year_match = year_re
+    let years: Vec<_> = year_re
         .find_iter(head)
         .filter_map(|m| m.ok())
         .filter(|m| {
             num(m.as_str()).is_some_and(|y| (YEAR_RANGE_START..=YEAR_RANGE_END).contains(&y))
         })
-        .last();
+        .collect();
+    // A year in brackets is the release year. Otherwise the last year that is not the first word
+    // is, so "2001 A Space Odyssey" keeps its year as part of the title.
+    let year_match = years
+        .iter()
+        .rev()
+        .find(|m| head[..m.start()].ends_with(['(', '[']))
+        .or_else(|| years.iter().rev().find(|m| m.start() > 0));
     let (title_part, year) = match year_match {
         Some(m) => (&head[..m.start()], num(m.as_str())),
         None => (head, None),
@@ -528,14 +535,21 @@ pub fn plan(files: &[(PathBuf, String)], s: &Settings) -> Vec<PlanItem> {
         .filter(|(p, _)| SUBTITLE_EXT.contains(&ext_of(p).as_str()))
     {
         let (sub_stem, sub_ext) = stem_and_ext(sub);
-        let follow = items.iter().find_map(|v| {
-            let (video_stem, _) = stem_and_ext(&v.src);
-            let dst = v.dst.as_ref()?;
-            let rest = sub_stem.strip_prefix(video_stem.as_str())?;
-            let dst_stem = stem_and_ext(dst).0;
-            let parent = dst.parent().map(Path::to_path_buf).unwrap_or_default();
-            Some(parent.join(format!("{dst_stem}{rest}.{sub_ext}")))
-        });
+        let follow = items
+            .iter()
+            .filter_map(|v| {
+                let (video_stem, _) = stem_and_ext(&v.src);
+                let dst = v.dst.as_ref()?;
+                let rest = sub_stem.strip_prefix(video_stem.as_str())?;
+                Some((video_stem.len(), dst, rest))
+            })
+            // Videos can share a prefix (Show.S01E02 and Show.S01E02.Part2): the longest stem is the video.
+            .max_by_key(|(len, _, _)| *len)
+            .map(|(_, dst, rest)| {
+                let dst_stem = stem_and_ext(dst).0;
+                let parent = dst.parent().map(Path::to_path_buf).unwrap_or_default();
+                parent.join(format!("{dst_stem}{rest}.{sub_ext}"))
+            });
         items.push(PlanItem {
             src: sub.clone(),
             detected: "subtitle".into(),
@@ -919,6 +933,38 @@ mod tests {
             plan[1].dst.as_deref(),
             Some(dir.join("Firefly - S01E02 - Serenity.en.srt").as_path())
         );
+    }
+
+    #[test]
+    fn subtitle_follows_the_longest_matching_video() {
+        let dir = Path::new("films");
+        let files = vec![
+            (dir.join("Show.S01E02.mkv"), String::new()),
+            (dir.join("Show.S01E02.Part2.mkv"), String::new()),
+            (dir.join("Show.S01E02.Part2.en.srt"), String::new()),
+        ];
+        let eps = parse_episode_list("S01E02 Serenity");
+        let s = Settings {
+            kind: Kind::Episode,
+            mode: MatchMode::Opportunistic,
+            format: DEFAULT_EP,
+            series: "Show",
+            episodes: &eps,
+        };
+        let plan = plan(&files, &s);
+        assert_eq!(
+            plan[2].dst.as_deref(),
+            Some(dir.join("Show - S01E02 - Serenity.en.srt").as_path())
+        );
+    }
+
+    #[test]
+    fn year_in_title_is_not_taken_as_release_year() {
+        let m = parse_movie("2001 A Space Odyssey");
+        assert_eq!(m.title, "2001 A Space Odyssey");
+        assert_eq!(m.year, None);
+        let m = parse_movie("Blade Runner (1982)");
+        assert_eq!((m.title.as_str(), m.year), ("Blade Runner", Some(1982)));
     }
 
     #[test]

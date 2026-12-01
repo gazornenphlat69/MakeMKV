@@ -35,7 +35,7 @@ Subtitle files that sit next to a video are renamed with it and keep their langu
 
 ### Name format
 
-The default for episodes is `{n} - {s00e00} - {t}`, which gives `Series - S01E02 - Title.mkv`.
+The default for episodes is `{n} - {s00e00} - {t}`, which gives `Series - S01E02 - Title.mkv`. The `{subt}` token is still accepted, but it always renders empty, because the renamer does not read media files.
 The default for movies is `{n.colon(' - ')} ({y})`, which gives `Avatar - The Way of Water (2022).mkv`.
 
 | Token | Meaning |

@@ -5,8 +5,10 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const DEFAULT_EPISODE_FORMAT: &str = "{n} - {s00e00} - {t}{subt}";
-const DEFAULT_MOVIE_FORMAT: &str = "{n.colon(' - ')} ({y}){subt}";
+const DEFAULT_EPISODE_FORMAT: &str = "{n} - {s00e00} - {t}";
+const DEFAULT_MOVIE_FORMAT: &str = "{n.colon(' - ')} ({y})";
+/// How many folders below a dropped folder are read.
+const MAX_FOLDER_DEPTH: usize = 6;
 const SCREENSHOT_FRAMES: u32 = 120;
 
 /// One file in the list, plus the title typed by hand (movies).
@@ -55,18 +57,25 @@ impl App {
 
     fn add_path(&mut self, p: PathBuf) {
         if p.is_dir() {
-            if let Ok(rd) = std::fs::read_dir(&p) {
-                let mut found: Vec<PathBuf> = rd
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|x| x.is_file())
-                    .collect();
-                found.sort();
-                for f in found {
-                    self.push_file(f);
-                }
-            }
+            self.add_folder(&p, 0);
         } else if p.is_file() {
             self.push_file(p);
+        }
+    }
+
+    /// Adds the files in a folder and in its subfolders, down to MAX_FOLDER_DEPTH levels.
+    fn add_folder(&mut self, dir: &Path, depth: usize) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        entries.sort();
+        for entry in entries {
+            if entry.is_file() {
+                self.push_file(entry);
+            } else if entry.is_dir() && depth < MAX_FOLDER_DEPTH {
+                self.add_folder(&entry, depth + 1);
+            }
         }
     }
 

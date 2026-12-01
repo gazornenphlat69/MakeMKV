@@ -105,6 +105,15 @@ fn hidden(cmd: Command) -> Command {
     cmd
 }
 
+fn ffprobe_available(tools: &Tools) -> bool {
+    hidden(Command::new(&tools.ffprobe))
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn ffmpeg_available(tools: &Tools) -> bool {
     hidden(Command::new(&tools.ffmpeg))
         .arg("-version")
@@ -304,12 +313,12 @@ fn convert(
 
     let writer = child.stdin.take().map(|mut stdin| {
         let pieces = job.title.sources.clone();
-        thread::spawn(move || {
+        thread::spawn(move || -> Result<(), String> {
             for piece in &pieces {
-                if copy_segment(piece, &mut stdin).is_err() {
-                    break;
-                }
+                copy_segment(piece, &mut stdin)
+                    .map_err(|e| format!("could not read {} ({e})", piece.path.display()))?;
             }
+            Ok(())
         })
     });
 
@@ -335,14 +344,21 @@ fn convert(
         }
     }
     let status = child.wait().map_err(|e| e.to_string())?;
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
+    let copy_error = writer.and_then(|w| {
+        w.join()
+            .unwrap_or_else(|_| Err("the copy thread stopped".to_string()))
+            .err()
+    });
     let error_text = errors.join().unwrap_or_default();
 
     if cancel.load(Ordering::Relaxed) {
         let _ = std::fs::remove_file(&job.out);
         return Err("stopped by you".to_string());
+    }
+    // A failed read leaves a short stream that ffmpeg may still accept, so it must fail the job here.
+    if let Some(e) = copy_error {
+        let _ = std::fs::remove_file(&job.out);
+        return Err(format!("the copy stopped early: {e}"));
     }
     // With -n, ffmpeg refuses an existing file. That file belongs to the user, so it is never removed.
     let already_exists = error_text.contains("already exists");
@@ -432,7 +448,9 @@ struct App {
     checked_dir: String,
     /// None while the ffmpeg check is still running.
     ffmpeg_ok: Option<bool>,
-    ffmpeg_rx: Option<mpsc::Receiver<bool>>,
+    ffmpeg_rx: Option<mpsc::Receiver<(bool, bool)>>,
+    /// Whether ffprobe was found. Without it, every length is unknown.
+    ffprobe_ok: bool,
     /// Optical drives found by the last check, with what is in each.
     drives: Vec<(PathBuf, DiscKind)>,
     drives_rx: Option<mpsc::Receiver<Vec<(PathBuf, DiscKind)>>>,
@@ -466,6 +484,7 @@ impl App {
             tools,
             ffmpeg_ok: None,
             ffmpeg_rx: None,
+            ffprobe_ok: true,
             drives: Vec::new(),
             drives_rx: None,
             drives_checked: Instant::now(),
@@ -488,7 +507,7 @@ impl App {
         self.ffmpeg_rx = Some(rx);
         let tools = self.tools.clone();
         thread::spawn(move || {
-            let _ = tx.send(ffmpeg_available(&tools));
+            let _ = tx.send((ffmpeg_available(&tools), ffprobe_available(&tools)));
         });
     }
 
@@ -507,13 +526,16 @@ impl App {
 
     /// Picks up results from the background checks without waiting for them.
     fn poll_background(&mut self) {
-        if let Some(ok) = self.ffmpeg_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some((ok, probe_ok)) = self.ffmpeg_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.ffmpeg_ok = Some(ok);
+            self.ffprobe_ok = probe_ok;
             self.ffmpeg_rx = None;
             if !ok {
                 self.add_log(
                     "ffmpeg was not found. Install it, or set its folder below, then restart.",
                 );
+            } else if !probe_ok {
+                self.add_log("ffprobe not found — lengths will be unknown.");
             }
         }
         if let Some(list) = self.drives_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -582,13 +604,19 @@ impl App {
                 ));
                 continue;
             }
-            let out = logic::output_path(
+            let Some(out) = logic::output_path(
                 &out_dir,
                 &self.settings.template,
                 t.number,
                 &disc_label,
                 |p| p.exists(),
-            );
+            ) else {
+                skipped.push(format!(
+                    "{}: no free file name was found, so it was left out.",
+                    t.label
+                ));
+                continue;
+            };
             jobs.push(Job {
                 title: t.clone(),
                 out,
@@ -774,6 +802,12 @@ impl eframe::App for App {
                         ui.colored_label(egui::Color32::LIGHT_RED, "ffmpeg not found");
                     }
                     Some(true) => {}
+                }
+                if self.ffmpeg_ok == Some(true) && !self.ffprobe_ok {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        "ffprobe not found: lengths will be unknown",
+                    );
                 }
                 if self.ripping {
                     let overall =
