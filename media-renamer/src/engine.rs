@@ -841,6 +841,79 @@ mod tests {
         }
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("renamer_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn conflicts_skip_replace_or_number() {
+        let dir = scratch("conflict");
+        let taken = dir.join("Show.mkv");
+        std::fs::write(&taken, b"old").unwrap();
+        assert!(resolve_conflict(&taken, Conflict::Skip).is_err());
+        assert_eq!(
+            resolve_conflict(&taken, Conflict::Replace).unwrap(),
+            (taken.clone(), true)
+        );
+        assert_eq!(
+            resolve_conflict(&taken, Conflict::AutoNumber).unwrap(),
+            (dir.join("Show (1).mkv"), false)
+        );
+        std::fs::write(dir.join("Show (1).mkv"), b"x").unwrap();
+        assert_eq!(
+            resolve_conflict(&taken, Conflict::AutoNumber).unwrap().0,
+            dir.join("Show (2).mkv")
+        );
+        let free = dir.join("New.mkv");
+        assert_eq!(
+            resolve_conflict(&free, Conflict::Skip).unwrap(),
+            (free.clone(), false)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_and_copy_can_be_undone_and_replace_cannot() {
+        let dir = scratch("undo");
+        let src = dir.join("a.mkv");
+        std::fs::write(&src, b"new").unwrap();
+        let moved = dir.join("Moved.mkv");
+
+        let plan = vec![build(&src, "Moved", String::new(), String::new())];
+        let (_, ops) = execute(&plan, Action::Move, Conflict::Skip);
+        assert_eq!(ops.len(), 1);
+        assert!(moved.exists() && !src.exists());
+        undo(&ops);
+        assert!(src.exists() && !moved.exists());
+
+        // A taken name with Skip changes nothing.
+        std::fs::write(&moved, b"old").unwrap();
+        let (log, ops) = execute(&plan, Action::Move, Conflict::Skip);
+        assert!(ops.is_empty(), "{log:?}");
+        assert!(src.exists());
+        assert_eq!(std::fs::read(&moved).unwrap(), b"old");
+
+        // Replace overwrites, and undo says the old file cannot come back.
+        let (_, ops) = execute(&plan, Action::Move, Conflict::Replace);
+        assert_eq!(std::fs::read(&moved).unwrap(), b"new");
+        let undo_log = undo(&ops);
+        assert!(undo_log[0].contains("cannot undo"), "{undo_log:?}");
+        assert_eq!(std::fs::read(&moved).unwrap(), b"new");
+
+        // Copy leaves the source in place, and undo removes only the copy.
+        let copy_src = dir.join("c.mkv");
+        std::fs::write(&copy_src, b"c").unwrap();
+        let plan = vec![build(&copy_src, "Copied", String::new(), String::new())];
+        let (_, ops) = execute(&plan, Action::Copy, Conflict::Skip);
+        assert!(dir.join("Copied.mkv").exists() && copy_src.exists());
+        undo(&ops);
+        assert!(!dir.join("Copied.mkv").exists() && copy_src.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn detects_season_and_episode() {
         assert_eq!(

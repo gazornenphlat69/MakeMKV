@@ -124,18 +124,23 @@ fn ffmpeg_available(tools: &Tools) -> bool {
 }
 
 /// Reads a child's standard output, stopping the child if Stop is pressed first.
-fn run_capture(mut child: Child, cancel: &AtomicBool) -> Option<String> {
+/// Titles probed at once while scanning, and how long one probe may take.
+const PROBE_WORKERS: usize = 4;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn run_capture(mut child: Child, cancel: &AtomicBool, limit: Duration) -> Option<String> {
     let mut stdout = child.stdout.take()?;
     let reader = thread::spawn(move || {
         let mut text = String::new();
         let _ = stdout.read_to_string(&mut text);
         text
     });
+    let started = Instant::now();
     loop {
         if child.try_wait().ok()?.is_some() {
             break;
         }
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
             return None;
@@ -143,6 +148,23 @@ fn run_capture(mut child: Child, cancel: &AtomicBool) -> Option<String> {
         thread::sleep(Duration::from_millis(50));
     }
     reader.join().ok()
+}
+
+/// Probes several files at a time, PROBE_WORKERS at a stretch, keeping the order of the paths.
+fn probe_all(tools: &Tools, paths: &[PathBuf], cancel: &AtomicBool) -> Vec<Option<f64>> {
+    let mut out = Vec::with_capacity(paths.len());
+    for chunk in paths.chunks(PROBE_WORKERS) {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|p| s.spawn(move || probe_duration(tools, p, cancel)))
+                .collect();
+            for h in handles {
+                out.push(h.join().ok().flatten());
+            }
+        });
+    }
+    out
 }
 
 fn probe_duration(tools: &Tools, path: &Path, cancel: &AtomicBool) -> Option<f64> {
@@ -160,7 +182,7 @@ fn probe_duration(tools: &Tools, path: &Path, cancel: &AtomicBool) -> Option<f64
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    logic::parse_duration(&run_capture(child, cancel)?)
+    logic::parse_duration(&run_capture(child, cancel, PROBE_TIMEOUT)?)
 }
 
 /// Walks the folder (not following links) and keeps the video files, up to six levels down.
@@ -216,15 +238,26 @@ fn scan(
         }
     };
 
+    // Lengths that are not known yet are probed first, a few at a time.
+    let to_probe: Vec<(usize, PathBuf)> = found
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.duration_secs.is_none())
+        .filter_map(|(i, f)| logic::direct_path(&f.sources).map(|p| (i, p.to_path_buf())))
+        .collect();
+    let paths: Vec<PathBuf> = to_probe.iter().map(|(_, p)| p.clone()).collect();
+    let mut probed: Vec<Option<f64>> = vec![None; found.len()];
+    for ((i, _), secs) in to_probe.iter().zip(probe_all(&tools, &paths, &cancel)) {
+        probed[*i] = secs;
+    }
+
     let mut titles = Vec::with_capacity(found.len());
     for (i, f) in found.into_iter().enumerate() {
         // Checked before each title, so Stop scan answers within one probe.
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let duration_secs = f.duration_secs.or_else(|| {
-            logic::direct_path(&f.sources).and_then(|p| probe_duration(&tools, p, &cancel))
-        });
+        let duration_secs = f.duration_secs.or(probed[i]);
         let selected = !logic::is_too_short(duration_secs, min_secs);
         titles.push(Title {
             number: i + 1,
@@ -1113,6 +1146,11 @@ mod tests {
     #[test]
     fn pieces_are_fed_through_stdin_as_one_stream() {
         if !ffmpeg_present() {
+            // CI installs ffmpeg, so a missing ffmpeg there fails the test instead of passing silently.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "ffmpeg is required for this test in CI"
+            );
             return;
         }
         let dir = std::env::temp_dir().join(format!("mkv_pipe_{}", std::process::id()));

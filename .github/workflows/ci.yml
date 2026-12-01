@@ -28,6 +28,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Install ffmpeg
+        run: choco install ffmpeg -y --no-progress
+
       - name: Tests
         run: cargo test --all-targets
 
@@ -53,6 +56,9 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
+
+      - name: Install ffmpeg
+        run: choco install ffmpeg -y --no-progress
 
       - name: Tests
         run: cargo test --all-targets

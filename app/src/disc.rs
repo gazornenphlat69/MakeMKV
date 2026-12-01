@@ -258,8 +258,10 @@ fn dvd_titles(video_ts: &Path, disc: Option<&str>) -> (Vec<FoundTitle>, Vec<Stri
         match programs {
             Some(programs) if !programs.is_empty() => {
                 let mut seen: Vec<Vec<Segment>> = Vec::new();
+                let mut short = false;
                 for (n, program) in programs.iter().enumerate() {
-                    let sources = cell_segments(&files, &program.cells);
+                    let (sources, past_end) = cell_segments(&files, &program.cells);
+                    short |= past_end;
                     if sources.is_empty() || seen.contains(&sources) {
                         continue;
                     }
@@ -269,6 +271,11 @@ fn dvd_titles(video_ts: &Path, disc: Option<&str>) -> (Vec<FoundTitle>, Vec<Stri
                         sources,
                         duration_secs: Some(program.duration_secs),
                     });
+                }
+                if short {
+                    notes.push(format!(
+                        "Title set {set:02} has cells that run past its VOB files, so its titles may be short."
+                    ));
                 }
             }
             _ => {
@@ -299,11 +306,16 @@ fn dvd_titles(video_ts: &Path, disc: Option<&str>) -> (Vec<FoundTitle>, Vec<Stri
 }
 
 /// Byte pieces of the VOB parts that hold the given sector ranges. The parts are one address space.
-fn cell_segments(files: &[(PathBuf, u64)], cells: &[(u32, u32)]) -> Vec<Segment> {
+/// The parts of each cell that lie in the VOB files. The flag is true when a cell runs past
+/// the end of the files, so the title is shorter than the IFO says.
+fn cell_segments(files: &[(PathBuf, u64)], cells: &[(u32, u32)]) -> (Vec<Segment>, bool) {
     const SECTOR: u64 = 2048;
+    let total: u64 = files.iter().map(|(_, size)| size).sum();
     let mut out = Vec::new();
+    let mut past_end = false;
     for &(first, end) in cells {
         let (start, stop) = (u64::from(first) * SECTOR, u64::from(end) * SECTOR);
+        past_end |= stop > total;
         let mut base = 0u64;
         for (path, size) in files {
             let (lo, hi) = (base, base + size);
@@ -319,7 +331,7 @@ fn cell_segments(files: &[(PathBuf, u64)], cells: &[(u32, u32)]) -> Vec<Segment>
             }
         }
     }
-    out
+    (out, past_end)
 }
 
 #[cfg(test)]
@@ -411,6 +423,13 @@ mod tests {
     }
 
     #[test]
+    fn cells_past_the_vob_files_are_flagged() {
+        let files = vec![(PathBuf::from("VTS_01_1.VOB"), 10 * 2048u64)];
+        assert!(!cell_segments(&files, &[(0, 5)]).1);
+        assert!(cell_segments(&files, &[(0, 20)]).1);
+    }
+
+    #[test]
     fn blu_ray_playlist_becomes_one_title() {
         let root = temp("bd");
         std::fs::create_dir_all(root.join("BDMV/PLAYLIST")).unwrap();
@@ -466,7 +485,7 @@ mod tests {
             (PathBuf::from("a"), 150 * 2048u64),
             (PathBuf::from("b"), 100 * 2048u64),
         ];
-        let segs = cell_segments(&files, &[(100, 200)]);
+        let (segs, _) = cell_segments(&files, &[(100, 200)]);
         assert_eq!(segs.len(), 2);
         assert_eq!(
             (segs[0].path.as_path(), segs[0].offset, segs[0].len),
