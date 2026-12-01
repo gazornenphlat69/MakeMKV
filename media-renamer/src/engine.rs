@@ -51,19 +51,19 @@ const NAME_LIMIT: usize = 247;
 /// Highest number tried for "name (n).ext" when a name is taken.
 const AUTO_NUMBER_MAX: u32 = 99;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Episode,
     Movie,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum MatchMode {
     Opportunistic,
     Strict,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     Move,
     Copy,
@@ -72,7 +72,7 @@ pub enum Action {
     Test,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Conflict {
     Skip,
     Replace,
@@ -280,13 +280,20 @@ pub fn parse_movie(stem: &str) -> MovieName {
         .map(|m| m.start())
         .unwrap_or(spaced.len());
     let head = &spaced[..cut];
-    let year_match = year_re
+    let years: Vec<_> = year_re
         .find_iter(head)
         .filter_map(|m| m.ok())
         .filter(|m| {
             num(m.as_str()).is_some_and(|y| (YEAR_RANGE_START..=YEAR_RANGE_END).contains(&y))
         })
-        .last();
+        .collect();
+    // A year in brackets is the release year. Otherwise the last year that is not the first word
+    // is, so "2001 A Space Odyssey" keeps its year as part of the title.
+    let year_match = years
+        .iter()
+        .rev()
+        .find(|m| head[..m.start()].ends_with(['(', '[']))
+        .or_else(|| years.iter().rev().find(|m| m.start() > 0));
     let (title_part, year) = match year_match {
         Some(m) => (&head[..m.start()], num(m.as_str())),
         None => (head, None),
@@ -528,14 +535,21 @@ pub fn plan(files: &[(PathBuf, String)], s: &Settings) -> Vec<PlanItem> {
         .filter(|(p, _)| SUBTITLE_EXT.contains(&ext_of(p).as_str()))
     {
         let (sub_stem, sub_ext) = stem_and_ext(sub);
-        let follow = items.iter().find_map(|v| {
-            let (video_stem, _) = stem_and_ext(&v.src);
-            let dst = v.dst.as_ref()?;
-            let rest = sub_stem.strip_prefix(video_stem.as_str())?;
-            let dst_stem = stem_and_ext(dst).0;
-            let parent = dst.parent().map(Path::to_path_buf).unwrap_or_default();
-            Some(parent.join(format!("{dst_stem}{rest}.{sub_ext}")))
-        });
+        let follow = items
+            .iter()
+            .filter_map(|v| {
+                let (video_stem, _) = stem_and_ext(&v.src);
+                let dst = v.dst.as_ref()?;
+                let rest = sub_stem.strip_prefix(video_stem.as_str())?;
+                Some((video_stem.len(), dst, rest))
+            })
+            // Videos can share a prefix (Show.S01E02 and Show.S01E02.Part2): the longest stem is the video.
+            .max_by_key(|(len, _, _)| *len)
+            .map(|(_, dst, rest)| {
+                let dst_stem = stem_and_ext(dst).0;
+                let parent = dst.parent().map(Path::to_path_buf).unwrap_or_default();
+                parent.join(format!("{dst_stem}{rest}.{sub_ext}"))
+            });
         items.push(PlanItem {
             src: sub.clone(),
             detected: "subtitle".into(),
@@ -827,6 +841,79 @@ mod tests {
         }
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("renamer_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn conflicts_skip_replace_or_number() {
+        let dir = scratch("conflict");
+        let taken = dir.join("Show.mkv");
+        std::fs::write(&taken, b"old").unwrap();
+        assert!(resolve_conflict(&taken, Conflict::Skip).is_err());
+        assert_eq!(
+            resolve_conflict(&taken, Conflict::Replace).unwrap(),
+            (taken.clone(), true)
+        );
+        assert_eq!(
+            resolve_conflict(&taken, Conflict::AutoNumber).unwrap(),
+            (dir.join("Show (1).mkv"), false)
+        );
+        std::fs::write(dir.join("Show (1).mkv"), b"x").unwrap();
+        assert_eq!(
+            resolve_conflict(&taken, Conflict::AutoNumber).unwrap().0,
+            dir.join("Show (2).mkv")
+        );
+        let free = dir.join("New.mkv");
+        assert_eq!(
+            resolve_conflict(&free, Conflict::Skip).unwrap(),
+            (free.clone(), false)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_and_copy_can_be_undone_and_replace_cannot() {
+        let dir = scratch("undo");
+        let src = dir.join("a.mkv");
+        std::fs::write(&src, b"new").unwrap();
+        let moved = dir.join("Moved.mkv");
+
+        let plan = vec![build(&src, "Moved", String::new(), String::new())];
+        let (_, ops) = execute(&plan, Action::Move, Conflict::Skip);
+        assert_eq!(ops.len(), 1);
+        assert!(moved.exists() && !src.exists());
+        undo(&ops);
+        assert!(src.exists() && !moved.exists());
+
+        // A taken name with Skip changes nothing.
+        std::fs::write(&moved, b"old").unwrap();
+        let (log, ops) = execute(&plan, Action::Move, Conflict::Skip);
+        assert!(ops.is_empty(), "{log:?}");
+        assert!(src.exists());
+        assert_eq!(std::fs::read(&moved).unwrap(), b"old");
+
+        // Replace overwrites, and undo says the old file cannot come back.
+        let (_, ops) = execute(&plan, Action::Move, Conflict::Replace);
+        assert_eq!(std::fs::read(&moved).unwrap(), b"new");
+        let undo_log = undo(&ops);
+        assert!(undo_log[0].contains("cannot undo"), "{undo_log:?}");
+        assert_eq!(std::fs::read(&moved).unwrap(), b"new");
+
+        // Copy leaves the source in place, and undo removes only the copy.
+        let copy_src = dir.join("c.mkv");
+        std::fs::write(&copy_src, b"c").unwrap();
+        let plan = vec![build(&copy_src, "Copied", String::new(), String::new())];
+        let (_, ops) = execute(&plan, Action::Copy, Conflict::Skip);
+        assert!(dir.join("Copied.mkv").exists() && copy_src.exists());
+        undo(&ops);
+        assert!(!dir.join("Copied.mkv").exists() && copy_src.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn detects_season_and_episode() {
         assert_eq!(
@@ -919,6 +1006,38 @@ mod tests {
             plan[1].dst.as_deref(),
             Some(dir.join("Firefly - S01E02 - Serenity.en.srt").as_path())
         );
+    }
+
+    #[test]
+    fn subtitle_follows_the_longest_matching_video() {
+        let dir = Path::new("films");
+        let files = vec![
+            (dir.join("Show.S01E02.mkv"), String::new()),
+            (dir.join("Show.S01E02.Part2.mkv"), String::new()),
+            (dir.join("Show.S01E02.Part2.en.srt"), String::new()),
+        ];
+        let eps = parse_episode_list("S01E02 Serenity");
+        let s = Settings {
+            kind: Kind::Episode,
+            mode: MatchMode::Opportunistic,
+            format: DEFAULT_EP,
+            series: "Show",
+            episodes: &eps,
+        };
+        let plan = plan(&files, &s);
+        assert_eq!(
+            plan[2].dst.as_deref(),
+            Some(dir.join("Show - S01E02 - Serenity.en.srt").as_path())
+        );
+    }
+
+    #[test]
+    fn year_in_title_is_not_taken_as_release_year() {
+        let m = parse_movie("2001 A Space Odyssey");
+        assert_eq!(m.title, "2001 A Space Odyssey");
+        assert_eq!(m.year, None);
+        let m = parse_movie("Blade Runner (1982)");
+        assert_eq!((m.title.as_str(), m.year), ("Blade Runner", Some(1982)));
     }
 
     #[test]

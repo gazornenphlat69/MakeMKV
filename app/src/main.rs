@@ -105,6 +105,15 @@ fn hidden(cmd: Command) -> Command {
     cmd
 }
 
+fn ffprobe_available(tools: &Tools) -> bool {
+    hidden(Command::new(&tools.ffprobe))
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn ffmpeg_available(tools: &Tools) -> bool {
     hidden(Command::new(&tools.ffmpeg))
         .arg("-version")
@@ -115,18 +124,23 @@ fn ffmpeg_available(tools: &Tools) -> bool {
 }
 
 /// Reads a child's standard output, stopping the child if Stop is pressed first.
-fn run_capture(mut child: Child, cancel: &AtomicBool) -> Option<String> {
+/// Titles probed at once while scanning, and how long one probe may take.
+const PROBE_WORKERS: usize = 4;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn run_capture(mut child: Child, cancel: &AtomicBool, limit: Duration) -> Option<String> {
     let mut stdout = child.stdout.take()?;
     let reader = thread::spawn(move || {
         let mut text = String::new();
         let _ = stdout.read_to_string(&mut text);
         text
     });
+    let started = Instant::now();
     loop {
         if child.try_wait().ok()?.is_some() {
             break;
         }
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
             return None;
@@ -134,6 +148,23 @@ fn run_capture(mut child: Child, cancel: &AtomicBool) -> Option<String> {
         thread::sleep(Duration::from_millis(50));
     }
     reader.join().ok()
+}
+
+/// Probes several files at a time, PROBE_WORKERS at a stretch, keeping the order of the paths.
+fn probe_all(tools: &Tools, paths: &[PathBuf], cancel: &AtomicBool) -> Vec<Option<f64>> {
+    let mut out = Vec::with_capacity(paths.len());
+    for chunk in paths.chunks(PROBE_WORKERS) {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|p| s.spawn(move || probe_duration(tools, p, cancel)))
+                .collect();
+            for h in handles {
+                out.push(h.join().ok().flatten());
+            }
+        });
+    }
+    out
 }
 
 fn probe_duration(tools: &Tools, path: &Path, cancel: &AtomicBool) -> Option<f64> {
@@ -151,7 +182,7 @@ fn probe_duration(tools: &Tools, path: &Path, cancel: &AtomicBool) -> Option<f64
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    logic::parse_duration(&run_capture(child, cancel)?)
+    logic::parse_duration(&run_capture(child, cancel, PROBE_TIMEOUT)?)
 }
 
 /// Walks the folder (not following links) and keeps the video files, up to six levels down.
@@ -207,15 +238,26 @@ fn scan(
         }
     };
 
+    // Lengths that are not known yet are probed first, a few at a time.
+    let to_probe: Vec<(usize, PathBuf)> = found
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.duration_secs.is_none())
+        .filter_map(|(i, f)| logic::direct_path(&f.sources).map(|p| (i, p.to_path_buf())))
+        .collect();
+    let paths: Vec<PathBuf> = to_probe.iter().map(|(_, p)| p.clone()).collect();
+    let mut probed: Vec<Option<f64>> = vec![None; found.len()];
+    for ((i, _), secs) in to_probe.iter().zip(probe_all(&tools, &paths, &cancel)) {
+        probed[*i] = secs;
+    }
+
     let mut titles = Vec::with_capacity(found.len());
     for (i, f) in found.into_iter().enumerate() {
         // Checked before each title, so Stop scan answers within one probe.
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let duration_secs = f.duration_secs.or_else(|| {
-            logic::direct_path(&f.sources).and_then(|p| probe_duration(&tools, p, &cancel))
-        });
+        let duration_secs = f.duration_secs.or(probed[i]);
         let selected = !logic::is_too_short(duration_secs, min_secs);
         titles.push(Title {
             number: i + 1,
@@ -255,6 +297,28 @@ fn append_log(path: &Path, text: &str) {
 }
 
 /// Remuxes one title to MKV, copying the video, audio and subtitle streams without re-encoding.
+/// A concat list file, removed when the job ends.
+struct TempList(PathBuf);
+
+impl TempList {
+    fn write(sources: &[Segment], out: &Path) -> Result<Self, String> {
+        let stem = out
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let path = std::env::temp_dir().join(format!("make_mkv_{}_{stem}.txt", std::process::id()));
+        std::fs::write(&path, logic::concat_list(sources))
+            .map_err(|e| format!("could not write the clip list ({e})"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempList {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn convert(
     job: &Job,
     cancel: &AtomicBool,
@@ -262,7 +326,16 @@ fn convert(
     tools: &Tools,
 ) -> Result<(), String> {
     let direct = logic::direct_path(&job.title.sources);
-    if direct.is_none() && job.title.sources.iter().any(|s| s.cut.is_some()) {
+    // Several clips with cut points are joined by the concat demuxer, which applies each clip's in and out points.
+    let list = if job.title.sources.len() > 1 && job.title.sources.iter().any(|s| s.cut.is_some()) {
+        if job.title.sources.iter().any(|s| s.offset != 0) {
+            return Err("cut clips must be whole files".into());
+        }
+        Some(TempList::write(&job.title.sources, &job.out)?)
+    } else {
+        None
+    };
+    if direct.is_none() && list.is_none() && job.title.sources.iter().any(|s| s.cut.is_some()) {
         return Err("a cut clip must be read as one whole file".into());
     }
     let mut cmd = hidden(Command::new(&tools.ffmpeg));
@@ -274,15 +347,19 @@ fn convert(
         "pipe:1",
         "-n",
     ]);
-    match direct {
-        Some(path) => {
+    match (direct, &list) {
+        (_, Some(list)) => {
+            cmd.args(["-nostdin", "-f", "concat", "-safe", "0", "-i"])
+                .arg(&list.0);
+        }
+        (Some(path), None) => {
             if let Some(seg) = job.title.sources.first() {
                 cmd.args(logic::cut_args(seg));
             }
             cmd.args(["-nostdin", "-i"]).arg(path);
         }
         // Several pieces are fed in order through stdin, so they play as one stream.
-        None => {
+        (None, None) => {
             cmd.args([
                 "-probesize",
                 "64M",
@@ -304,12 +381,12 @@ fn convert(
 
     let writer = child.stdin.take().map(|mut stdin| {
         let pieces = job.title.sources.clone();
-        thread::spawn(move || {
+        thread::spawn(move || -> Result<(), String> {
             for piece in &pieces {
-                if copy_segment(piece, &mut stdin).is_err() {
-                    break;
-                }
+                copy_segment(piece, &mut stdin)
+                    .map_err(|e| format!("could not read {} ({e})", piece.path.display()))?;
             }
+            Ok(())
         })
     });
 
@@ -335,14 +412,21 @@ fn convert(
         }
     }
     let status = child.wait().map_err(|e| e.to_string())?;
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
+    let copy_error = writer.and_then(|w| {
+        w.join()
+            .unwrap_or_else(|_| Err("the copy thread stopped".to_string()))
+            .err()
+    });
     let error_text = errors.join().unwrap_or_default();
 
     if cancel.load(Ordering::Relaxed) {
         let _ = std::fs::remove_file(&job.out);
         return Err("stopped by you".to_string());
+    }
+    // A failed read leaves a short stream that ffmpeg may still accept, so it must fail the job here.
+    if let Some(e) = copy_error {
+        let _ = std::fs::remove_file(&job.out);
+        return Err(format!("the copy stopped early: {e}"));
     }
     // With -n, ffmpeg refuses an existing file. That file belongs to the user, so it is never removed.
     let already_exists = error_text.contains("already exists");
@@ -432,7 +516,9 @@ struct App {
     checked_dir: String,
     /// None while the ffmpeg check is still running.
     ffmpeg_ok: Option<bool>,
-    ffmpeg_rx: Option<mpsc::Receiver<bool>>,
+    ffmpeg_rx: Option<mpsc::Receiver<(bool, bool)>>,
+    /// Whether ffprobe was found. Without it, every length is unknown.
+    ffprobe_ok: bool,
     /// Optical drives found by the last check, with what is in each.
     drives: Vec<(PathBuf, DiscKind)>,
     drives_rx: Option<mpsc::Receiver<Vec<(PathBuf, DiscKind)>>>,
@@ -466,6 +552,7 @@ impl App {
             tools,
             ffmpeg_ok: None,
             ffmpeg_rx: None,
+            ffprobe_ok: true,
             drives: Vec::new(),
             drives_rx: None,
             drives_checked: Instant::now(),
@@ -488,7 +575,7 @@ impl App {
         self.ffmpeg_rx = Some(rx);
         let tools = self.tools.clone();
         thread::spawn(move || {
-            let _ = tx.send(ffmpeg_available(&tools));
+            let _ = tx.send((ffmpeg_available(&tools), ffprobe_available(&tools)));
         });
     }
 
@@ -507,13 +594,16 @@ impl App {
 
     /// Picks up results from the background checks without waiting for them.
     fn poll_background(&mut self) {
-        if let Some(ok) = self.ffmpeg_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some((ok, probe_ok)) = self.ffmpeg_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.ffmpeg_ok = Some(ok);
+            self.ffprobe_ok = probe_ok;
             self.ffmpeg_rx = None;
             if !ok {
                 self.add_log(
                     "ffmpeg was not found. Install it, or set its folder below, then restart.",
                 );
+            } else if !probe_ok {
+                self.add_log("ffprobe not found — lengths will be unknown.");
             }
         }
         if let Some(list) = self.drives_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -582,13 +672,19 @@ impl App {
                 ));
                 continue;
             }
-            let out = logic::output_path(
+            let Some(out) = logic::output_path(
                 &out_dir,
                 &self.settings.template,
                 t.number,
                 &disc_label,
                 |p| p.exists(),
-            );
+            ) else {
+                skipped.push(format!(
+                    "{}: no free file name was found, so it was left out.",
+                    t.label
+                ));
+                continue;
+            };
             jobs.push(Job {
                 title: t.clone(),
                 out,
@@ -774,6 +870,12 @@ impl eframe::App for App {
                         ui.colored_label(egui::Color32::LIGHT_RED, "ffmpeg not found");
                     }
                     Some(true) => {}
+                }
+                if self.ffmpeg_ok == Some(true) && !self.ffprobe_ok {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        "ffprobe not found: lengths will be unknown",
+                    );
                 }
                 if self.ripping {
                     let overall =
@@ -1044,6 +1146,11 @@ mod tests {
     #[test]
     fn pieces_are_fed_through_stdin_as_one_stream() {
         if !ffmpeg_present() {
+            // CI installs ffmpeg, so a missing ffmpeg there fails the test instead of passing silently.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "ffmpeg is required for this test in CI"
+            );
             return;
         }
         let dir = std::env::temp_dir().join(format!("mkv_pipe_{}", std::process::id()));

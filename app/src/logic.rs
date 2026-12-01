@@ -37,6 +37,20 @@ impl Segment {
 }
 
 /// ffmpeg input options that keep only the cut part of a clip. Empty when there is no cut.
+/// The list for ffmpeg's concat demuxer. Each clip is one `file` line, followed by its in and out
+/// points when it is cut. Quotes in a path are escaped the way the demuxer expects.
+pub fn concat_list(sources: &[Segment]) -> String {
+    let mut text = String::new();
+    for seg in sources {
+        let path = seg.path.display().to_string().replace('\'', r"'\''");
+        text.push_str(&format!("file '{path}'\n"));
+        if let Some((start, end)) = seg.cut {
+            text.push_str(&format!("inpoint {start:.6}\noutpoint {end:.6}\n"));
+        }
+    }
+    text
+}
+
 pub fn cut_args(seg: &Segment) -> Vec<String> {
     match seg.cut {
         Some((start, end)) => vec![
@@ -130,27 +144,41 @@ fn strip_mkv(name: &str) -> &str {
 
 /// Output file for one title. Uses the clash name when the first choice already exists,
 /// and keeps trying further clash names until one is free.
+/// How many clash names to try before giving up on a title.
+pub const MAX_CLASH_ATTEMPTS: usize = 999;
+
+/// The output file for a title, or None when every clash name up to the limit is taken.
+/// The rendered name is one file name: separators are replaced by `sanitize`, so a template
+/// cannot write outside the output folder.
 pub fn output_path(
     folder: &Path,
     template: &str,
     number: usize,
     disc: &str,
     exists: impl Fn(&Path) -> bool,
-) -> PathBuf {
-    let base = strip_mkv(&fill_name(template, number, disc)).to_string();
+) -> Option<PathBuf> {
+    let base = sanitize(strip_mkv(&fill_name(template, number, disc)));
     let first = folder.join(format!("{base}.mkv"));
     if !exists(&first) {
-        return first;
+        return Some(first);
     }
-    let mut n = number;
-    loop {
+    for n in number..number + MAX_CLASH_ATTEMPTS {
         let clash = strip_mkv(&fill_name(CLASH_SUFFIX_TEMPLATE, n, disc)).to_string();
         let candidate = folder.join(format!("{base}{clash}.mkv"));
         if !exists(&candidate) {
-            return candidate;
+            return Some(candidate);
         }
-        n += 1;
     }
+    None
+}
+
+#[test]
+fn template_cannot_leave_the_output_folder() {
+    let dir = Path::new("out");
+    let p = output_path(dir, r"../../evil%02u", 1, "d", |_| false).unwrap();
+    assert_eq!(p.parent(), Some(dir));
+    let p = output_path(dir, r"sub\name", 1, "d", |_| false).unwrap();
+    assert_eq!(p.parent(), Some(dir));
 }
 
 /// The file itself when a title is one whole file, so ffmpeg can read it directly.
@@ -297,11 +325,11 @@ mod tests {
     fn output_uses_clash_name_when_taken() {
         let dir = Path::new("out");
         assert_eq!(
-            output_path(dir, "title%02u.mkv", 3, "d", |_| false),
+            output_path(dir, "title%02u.mkv", 3, "d", |_| false).unwrap(),
             dir.join("title03.mkv")
         );
         assert_eq!(
-            output_path(dir, "title%02u.mkv", 3, "d", |p| p.ends_with("title03.mkv")),
+            output_path(dir, "title%02u.mkv", 3, "d", |p| p.ends_with("title03.mkv")).unwrap(),
             dir.join("title03_t03.mkv")
         );
     }
@@ -311,8 +339,30 @@ mod tests {
         let dir = Path::new("out");
         let taken = |p: &Path| p == dir.join("title03.mkv") || p == dir.join("title03_t03.mkv");
         assert_eq!(
-            output_path(dir, "title%02u.mkv", 3, "d", taken),
+            output_path(dir, "title%02u.mkv", 3, "d", taken).unwrap(),
             dir.join("title03_t04.mkv")
+        );
+    }
+
+    #[test]
+    fn concat_list_has_in_and_out_points_for_cut_clips() {
+        let sources = vec![
+            Segment {
+                path: PathBuf::from("it's.m2ts"),
+                offset: 0,
+                len: 100,
+                cut: Some((10.0, 40.0)),
+            },
+            Segment {
+                path: PathBuf::from("b.m2ts"),
+                offset: 0,
+                len: 100,
+                cut: None,
+            },
+        ];
+        assert_eq!(
+            concat_list(&sources),
+            "file 'it'\\''s.m2ts'\ninpoint 10.000000\noutpoint 40.000000\nfile 'b.m2ts'\n"
         );
     }
 
@@ -332,7 +382,7 @@ mod tests {
     #[test]
     fn mkv_suffix_is_removed_in_any_case() {
         assert_eq!(
-            output_path(Path::new("o"), "Movie.MKV", 1, "d", |_| false),
+            output_path(Path::new("o"), "Movie.MKV", 1, "d", |_| false).unwrap(),
             Path::new("o").join("Movie.mkv")
         );
     }
